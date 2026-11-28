@@ -169,9 +169,8 @@ mod tests {
 
     #[test]
     fn options() {
-        let templates = extract_ok(
-            "# file:/a owner=postgres mode=0400\n# x\n# file:/b owner=foo:bar\n# y\n",
-        );
+        let templates =
+            extract_ok("# file:/a owner=postgres mode=0400\n# x\n# file:/b owner=foo:bar\n# y\n");
         assert_eq!(templates[0].mode, 0o400);
         assert_eq!(
             templates[0].owner,

@@ -4,6 +4,7 @@
 //! - `smtp` → `rbw get smtp` (the password)
 //! - `services/smtp` → `rbw get --folder services smtp`
 //! - `services/smtp#username` → `rbw get --folder services --field username smtp`
+//! - `some/folder/smtp` → `rbw get --folder some/folder smtp` (nested folders)
 
 use std::fmt;
 use std::process::{Command, Stdio};
@@ -20,15 +21,15 @@ pub struct Reference {
 impl Reference {
     /// Parses `[folder/]entry[#field]`.
     ///
-    /// The first `/` separates the folder and the first `#` separates the field,
-    /// so entry and field names may contain spaces or slashes.
+    /// The first `#` separates the field and the last `/` before it separates the folder,
+    /// so folders may be nested and names may contain spaces.
     pub fn parse(text: &str) -> Result<Self> {
         let text = text.trim();
         let (path, field) = match text.split_once('#') {
             Some((path, field)) => (path, Some(non_empty(field, "field", text)?)),
             None => (text, None),
         };
-        let (folder, entry) = match path.split_once('/') {
+        let (folder, entry) = match path.rsplit_once('/') {
             Some((folder, entry)) => (Some(non_empty(folder, "folder", text)?), entry),
             None => (None, path),
         };
@@ -139,22 +140,22 @@ mod tests {
     #[test]
     fn folder_and_entry() {
         assert_eq!(
-            args("services/smtp"),
-            ["get", "--folder", "services", "smtp"]
+            args("some/folder/entry-name"),
+            ["get", "--folder", "some/folder", "entry-name"]
         );
     }
 
     #[test]
     fn folder_entry_and_field() {
         assert_eq!(
-            args("services/smtp#username"),
+            args("some/folder/entry-name#attribute-name"),
             [
                 "get",
                 "--folder",
-                "services",
+                "some/folder",
                 "--field",
-                "username",
-                "smtp"
+                "attribute-name",
+                "entry-name"
             ]
         );
     }
@@ -167,33 +168,44 @@ mod tests {
     #[test]
     fn spaces_in_names() {
         assert_eq!(
-            args(" services/My Router#api key "),
+            args(" some/folder with spaces/in its name/entry name#attribute name "),
             [
                 "get",
                 "--folder",
-                "services",
+                "some/folder with spaces/in its name",
                 "--field",
-                "api key",
-                "My Router"
+                "attribute name",
+                "entry name"
             ]
         );
     }
 
     #[test]
-    fn only_first_slash_is_a_folder_separator() {
-        assert_eq!(args("a/b/c"), ["get", "--folder", "a", "b/c"]);
+    fn folder_may_have_multiple_levels() {
+        assert_eq!(args("a/b/c"), ["get", "--folder", "a/b", "c"]);
     }
 
     #[test]
     fn empty_parts_are_rejected() {
-        for reference in ["", "services/", "/smtp", "smtp#", "#password"] {
+        for reference in [
+            "",
+            "folder/",
+            "/entry-name",
+            "entry-name#",
+            "#attribute-name",
+        ] {
             assert!(Reference::parse(reference).is_err(), "{reference:?}");
         }
     }
 
     #[test]
     fn display_round_trips() {
-        for reference in ["smtp", "services/smtp", "services/My Router#api key"] {
+        for reference in [
+            "entry-name",
+            "some/folder/entry-name",
+            "folder/entry name#attribute name",
+            "some/folder/entry name#attribute name",
+        ] {
             assert_eq!(Reference::parse(reference).unwrap().to_string(), reference);
         }
     }

@@ -114,6 +114,80 @@ fn mode(path: &Path) -> u32 {
 }
 
 #[test]
+fn example_dry_run() {
+    let sandbox = Sandbox::new();
+    sandbox.file(
+        "README.md",
+        r#"
+# Hello title
+
+This is a test file for tplex
+
+# file:/var/lib/secrets/private.nix
+# {
+#   password = "{{ bw('some/folder/entry') }}";
+#   project = "{{ bw('some/folder/entry#attribute name') }}";
+# }
+
+# this is another title and it should to be part of the template
+"#,
+    );
+
+    let run = sandbox
+        .run(&["--dry-run", "-o", "out/", "README.md"], "")
+        .success();
+
+    assert_eq!(
+        run.stdout(),
+        r#"==> out/var/lib/secrets/private.nix (README.md:6, current owner, mode 0600)
+{
+  password = "SECRET";
+  project = "SECRET";
+}
+
+create       out/var/lib/secrets/private.nix  (README.md:6)
+"#
+    );
+    assert_eq!(sandbox.rbw_calls(), "");
+}
+
+#[test]
+fn example_no_dry_run() {
+    let sandbox = Sandbox::new();
+    sandbox.file(
+        "README.md",
+        r#"
+# Hello title
+
+This is a test file for tplex
+
+# file:/var/lib/secrets/private.nix
+# {
+#   password = "{{ bw('some/folder/entry') }}";
+#   project = "{{ bw('some/folder/entry#attribute name') }}";
+# }
+
+# this is another title and it should to be part of the template
+"#,
+    );
+
+    let run = sandbox.run(&["-o", "out/", "README.md"], "").success();
+
+    assert_eq!(
+        run.stdout(),
+        r#"create       out/var/lib/secrets/private.nix  (README.md:6)
+Apply 1 change(s)? [y/N] aborted, nothing written
+"#
+    );
+    // Secrets are read before confirming, to compare the result with the existing files.
+    assert_eq!(
+        sandbox.rbw_calls(),
+        "get|--folder|some/folder|entry|\nget|--folder|some/folder|--field|attribute name|entry|\n"
+    );
+    assert!(!sandbox.path("out").exists());
+}
+
+#[test]
 fn dry_run_hides_secrets_and_writes_nothing() {
     let sandbox = Sandbox::new();
     sandbox.file("config.nix", EXAMPLE_FILE);
