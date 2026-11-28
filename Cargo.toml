@@ -1,0 +1,17 @@
+[package]
+name = "tplex"
+version = "0.1.0"
+edition = "2024"
+description = "Template extractor: generate files from templates written in comments"
+license = "MIT"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+ignore = "0.4"
+minijinja = "3"
+nix = { version = "0.32", features = ["user", "fs"] }
+regex = "1"
+
+[dev-dependencies]
+tempfile = "3"
