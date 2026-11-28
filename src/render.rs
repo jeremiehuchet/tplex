@@ -15,6 +15,8 @@ pub struct Renderer {
 
 impl Renderer {
     /// A renderer whose `bw("[folder/]entry[#field]")` helper reads secrets from `secrets`.
+    ///
+    /// Jinja unescapes string literals first: an escaped `/` is written `bw('folder/a\\/b')`.
     pub fn new(secrets: Arc<dyn SecretSource>) -> Self {
         let mut env = Environment::new();
         env.set_undefined_behavior(UndefinedBehavior::Strict);
@@ -94,6 +96,20 @@ mod tests {
             "A=value-of(smtp)\nB=value-of(services/router#api key)\n"
         );
         assert_eq!(*source.0.lock().unwrap(), ["smtp", "services/router#api key"]);
+    }
+
+    #[test]
+    fn slashes_in_names_are_escaped_twice_in_jinja_strings() {
+        let source = Arc::new(FakeSource::default());
+        Renderer::new(source.clone())
+            .render(&template(
+                "# file:/a\n# A={{ bw('folder/entry\\\\/name#attribute/name') }}\n",
+            ))
+            .unwrap();
+        assert_eq!(
+            *source.0.lock().unwrap(),
+            [r"folder/entry\/name#attribute/name"]
+        );
     }
 
     #[test]
