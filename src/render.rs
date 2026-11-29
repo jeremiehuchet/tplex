@@ -95,7 +95,10 @@ mod tests {
             rendered,
             "A=value-of(smtp)\nB=value-of(services/router#api key)\n"
         );
-        assert_eq!(*source.0.lock().unwrap(), ["smtp", "services/router#api key"]);
+        assert_eq!(
+            *source.0.lock().unwrap(),
+            ["smtp", "services/router#api key"]
+        );
     }
 
     #[test]

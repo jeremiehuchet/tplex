@@ -22,20 +22,19 @@ pub struct Reference {
 impl Reference {
     /// Parses `[folder/]entry[#field]`.
     ///
-    /// The last `#` separates the field and the last `/` before it separates the folder,
-    /// so folders may be nested, names may contain spaces and fields may contain `/`.
+    /// A single unescaped `#` separates the field and the last `/` before it separates the
+    /// folder, so folders may be nested, names may contain spaces and fields may contain `/`.
     ///
     /// `\` escapes the next character: `\/` and `\#` are part of a name, `\\` is a `\`.
     pub fn parse(text: &str) -> Result<Self> {
         let text = text.trim();
 
-        let mut items = text.split_delimiter(b'#', b'\\');
-        let (field, full_path) = match items.len() {
-            1 => (None, items),
-            _ => (items.pop(), items),
+        let (full_path, field) = match text.split_delimiter(b'#', b'\\')[..] {
+            [full_path] => (full_path, None),
+            [full_path, field] => (full_path, Some(field)),
+            _ => bail!("invalid bw expression: {text}"),
         };
-        let full_path = full_path.join("#");
-        let mut path_items = full_path.as_str().split_delimiter(b'/', b'\\');
+        let mut path_items = full_path.split_delimiter(b'/', b'\\');
         let entry = path_items
             .pop()
             .filter(|e| !e.is_empty())
@@ -324,17 +323,11 @@ mod tests {
     }
 
     #[test]
-    fn last_hash_separates_the_field() {
+    fn several_hashes_are_rejected() {
+        let error = Reference::parse("some/folder/entry#name#attribute-name").unwrap_err();
         assert_eq!(
-            args("some/folder/entry#name#attribute-name"),
-            [
-                "get",
-                "--folder",
-                "some/folder",
-                "--field",
-                "attribute-name",
-                "entry#name"
-            ]
+            error.to_string(),
+            "invalid bw expression: some/folder/entry#name#attribute-name"
         );
     }
 }
