@@ -98,7 +98,7 @@ fn dry_run(templates: &[Template], targets: &[PathBuf], use_owners: bool) -> Res
         );
         println!("{content}");
         changes.push((
-            plan::change(target, None, template.mode)?,
+            plan::change(target, None, template.mode, None)?,
             target.as_path(),
             template,
         ));
@@ -119,7 +119,10 @@ fn apply(templates: &[Template], targets: &[PathBuf], use_owners: bool) -> Resul
 
     let mut changes = Vec::new();
     for ((template, target), content) in templates.iter().zip(targets).zip(&contents) {
-        let change = plan::change(target, Some(content), template.mode)?;
+        let owner = owner(template, use_owners)
+            .map(write::resolve)
+            .transpose()?;
+        let change = plan::change(target, Some(content), template.mode, owner)?;
         changes.push((change, target.as_path(), template));
     }
     print!("{}", plan::report(&changes));

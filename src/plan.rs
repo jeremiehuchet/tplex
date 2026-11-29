@@ -4,10 +4,11 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use nix::unistd::{Gid, Uid};
 
 use crate::extract::Template;
 
@@ -92,8 +93,14 @@ impl Change {
     }
 }
 
-/// Compares the rendered `content` (`None` for a dry run) with the existing `target` file.
-pub fn change(target: &Path, content: Option<&str>, mode: u32) -> Result<Change> {
+/// Compares the rendered `content` (`None` for a dry run), the `mode` and the `owner`
+/// (uid and gid, `None` when any owner will do) with the existing `target` file.
+pub fn change(
+    target: &Path,
+    content: Option<&str>,
+    mode: u32,
+    owner: Option<(Uid, Gid)>,
+) -> Result<Change> {
     let current = match fs::read(target) {
         Ok(current) => current,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Change::Create),
@@ -109,8 +116,11 @@ pub fn change(target: &Path, content: Option<&str>, mode: u32) -> Result<Change>
     let Some(content) = content else {
         return Ok(Change::MaybeUpdate);
     };
-    let current_mode = fs::metadata(target)?.permissions().mode() & 0o7777;
-    if current == content.as_bytes() && current_mode == mode {
+    let metadata = fs::metadata(target)?;
+    let same_mode = metadata.permissions().mode() & 0o7777 == mode;
+    let same_owner = owner
+        .is_none_or(|(uid, gid)| metadata.uid() == uid.as_raw() && metadata.gid() == gid.as_raw());
+    if current == content.as_bytes() && same_mode && same_owner {
         Ok(Change::Unchanged)
     } else {
         Ok(Change::Update)
@@ -205,18 +215,33 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("env");
 
-        assert_eq!(change(&file, Some("A=1\n"), 0o600).unwrap(), Change::Create);
-        assert_eq!(change(&file, None, 0o600).unwrap(), Change::Create);
+        let change = |content, mode| change(&file, content, mode, None).unwrap();
+
+        assert_eq!(change(Some("A=1\n"), 0o600), Change::Create);
+        assert_eq!(change(None, 0o600), Change::Create);
 
         fs::write(&file, "A=1\n").unwrap();
         fs::set_permissions(&file, Permissions::from_mode(0o600)).unwrap();
-        assert_eq!(
-            change(&file, Some("A=1\n"), 0o600).unwrap(),
-            Change::Unchanged
-        );
-        assert_eq!(change(&file, Some("A=2\n"), 0o600).unwrap(), Change::Update);
-        assert_eq!(change(&file, Some("A=1\n"), 0o400).unwrap(), Change::Update);
-        assert_eq!(change(&file, None, 0o600).unwrap(), Change::MaybeUpdate);
+        assert_eq!(change(Some("A=1\n"), 0o600), Change::Unchanged);
+        assert_eq!(change(Some("A=2\n"), 0o600), Change::Update);
+        assert_eq!(change(Some("A=1\n"), 0o400), Change::Update);
+        assert_eq!(change(None, 0o600), Change::MaybeUpdate);
+    }
+
+    #[test]
+    fn owner_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("env");
+        fs::write(&file, "A=1\n").unwrap();
+        fs::set_permissions(&file, Permissions::from_mode(0o600)).unwrap();
+        let (uid, gid) = (Uid::current(), Gid::current());
+        let other_uid = Uid::from_raw(uid.as_raw() + 1);
+        let other_gid = Gid::from_raw(gid.as_raw() + 1);
+        let change = |owner| change(&file, Some("A=1\n"), 0o600, Some(owner)).unwrap();
+
+        assert_eq!(change((uid, gid)), Change::Unchanged);
+        assert_eq!(change((other_uid, gid)), Change::Update);
+        assert_eq!(change((uid, other_gid)), Change::Update);
     }
 
     #[test]

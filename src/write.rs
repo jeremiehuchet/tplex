@@ -46,7 +46,7 @@ fn write_tmp(tmp: &Path, content: &str, mode: u32, owner: Option<&Owner>) -> Res
     file.write_all(content.as_bytes())?;
     if let Some(owner) = owner {
         let (uid, gid) = resolve(owner)?;
-        chown(tmp, Some(uid), gid).with_context(|| {
+        chown(tmp, Some(uid), Some(gid)).with_context(|| {
             format!(
                 "cannot change owner to {} (missing permissions?)",
                 owner.user
@@ -58,22 +58,25 @@ fn write_tmp(tmp: &Path, content: &str, mode: u32, owner: Option<&Owner>) -> Res
     Ok(())
 }
 
-fn resolve(owner: &Owner) -> Result<(Uid, Option<Gid>)> {
+/// The uid and gid of `owner`: without a group, the primary group of the user.
+pub fn resolve(owner: &Owner) -> Result<(Uid, Gid)> {
     let user =
         User::from_name(&owner.user)?.ok_or_else(|| anyhow!("unknown user '{}'", owner.user))?;
     let group = match &owner.group {
-        Some(name) => Some(
+        Some(name) => {
             Group::from_name(name)?
                 .ok_or_else(|| anyhow!("unknown group '{name}'"))?
-                .gid,
-        ),
-        None => None,
+                .gid
+        }
+        None => user.gid,
     };
     Ok((user.uid, group))
 }
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::MetadataExt;
+
     use super::*;
 
     fn mode(path: &Path) -> u32 {
@@ -112,7 +115,10 @@ mod tests {
             group: None,
         };
         write(&target, "A=1\n", 0o600, Some(&owner)).unwrap();
-        assert!(target.exists());
+        let metadata = fs::metadata(&target).unwrap();
+        assert_eq!(metadata.uid(), me.uid.as_raw());
+        // no group given: the primary group of the user
+        assert_eq!(metadata.gid(), me.gid.as_raw());
     }
 
     #[test]
