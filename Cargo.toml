@@ -8,6 +8,7 @@ license = "MIT"
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
+escaped-delimiter = "0.2"
 ignore = "0.4"
 minijinja = "3"
 nix = { version = "0.32", features = ["user", "fs"] }

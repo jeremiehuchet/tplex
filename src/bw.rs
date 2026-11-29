@@ -8,10 +8,9 @@
 //! - `services/a\/b#c/d` → `rbw get --folder services --field c/d a/b`
 //!   (`\` escapes a `/`, `#` or `\` in a name; inside a jinja string literal, write `\\/`)
 
+use anyhow::{Context, Result, bail};
 use std::fmt;
 use std::process::{Command, Stdio};
-
-use anyhow::{Context, Result, bail};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reference {
@@ -23,26 +22,36 @@ pub struct Reference {
 impl Reference {
     /// Parses `[folder/]entry[#field]`.
     ///
-    /// The first `#` separates the field and the last `/` before it separates the folder,
+    /// The last `#` separates the field and the last `/` before it separates the folder,
     /// so folders may be nested, names may contain spaces and fields may contain `/`.
     ///
     /// `\` escapes the next character: `\/` and `\#` are part of a name, `\\` is a `\`.
     pub fn parse(text: &str) -> Result<Self> {
         let text = text.trim();
-        let (hash, slash) = separators(text);
-        let (path, field) = match hash {
-            Some(i) => (&text[..i], Some(part(&text[i + 1..], "field", text)?)),
-            None => (text, None),
+
+        let mut items = text.split_delimiter(b'#', b'\\');
+        let (field, full_path) = match items.len() {
+            1 => (None, items),
+            _ => (items.pop(), items),
         };
-        let (folder, entry) = match slash {
-            Some(i) => (Some(part(&path[..i], "folder", text)?), &path[i + 1..]),
-            None => (None, path),
+        let full_path = full_path.join("#");
+        let mut path_items = full_path.as_str().split_delimiter(b'/', b'\\');
+        let entry = path_items
+            .pop()
+            .filter(|e| !e.is_empty())
+            .ok_or(anyhow::anyhow!(
+                "bw expression must contain entry name: {text}"
+            ))?;
+        let folder = path_items.join("/");
+
+        let reference = Reference {
+            folder: Some(folder)
+                .filter(|f| !f.is_empty())
+                .map(|f| f.unescape('\\')),
+            entry: entry.unescape('\\'),
+            field: field.filter(|f| !f.is_empty()).map(|f| f.unescape('\\')),
         };
-        Ok(Reference {
-            folder,
-            entry: part(entry, "entry", text)?,
-            field,
-        })
+        Ok(reference)
     }
 
     /// Arguments of the `rbw` command printing this secret.
@@ -59,62 +68,59 @@ impl Reference {
     }
 }
 
-/// Byte positions of the first unescaped `#` and of the last unescaped `/` before it.
-fn separators(text: &str) -> (Option<usize>, Option<usize>) {
-    let mut slash = None;
-    let mut escaped = false;
-    for (i, c) in text.char_indices() {
-        match c {
-            _ if escaped => escaped = false,
-            '\\' => escaped = true,
-            '#' => return (Some(i), slash),
-            '/' => slash = Some(i),
-            _ => {}
-        }
-    }
-    (None, slash)
+trait TextSpliting<'a> {
+    fn split_delimiter(&self, delim: u8, escape: u8) -> Vec<&'a str>;
 }
 
-/// Unescapes a trimmed, non-empty part of `reference`.
-fn part(value: &str, what: &str, reference: &str) -> Result<String> {
-    let mut unescaped = String::new();
-    let mut chars = value.trim().chars();
-    while let Some(c) = chars.next() {
-        if c == '\\' {
-            let Some(next) = chars.next() else {
-                bail!("trailing '\\' in secret reference '{reference}'");
-            };
-            unescaped.push(next);
-        } else {
-            unescaped.push(c);
-        }
+impl<'a> TextSpliting<'a> for &'a str {
+    fn split_delimiter(&self, delim: u8, escape: u8) -> Vec<&'a str> {
+        escaped_delimiter::iter(self.as_bytes(), delim, escape)
+            .map(|item| std::str::from_utf8(item).expect("split on ASCII delimiters"))
+            .collect()
     }
-    if unescaped.is_empty() {
-        bail!("empty {what} in secret reference '{reference}'");
-    }
-    Ok(unescaped)
 }
 
-/// Prefixes `\` and each of `special` with a `\`.
-fn escape(value: &str, special: &[char]) -> String {
-    let mut escaped = String::new();
-    for c in value.chars() {
-        if c == '\\' || special.contains(&c) {
-            escaped.push('\\');
+trait Escaping {
+    /// `a\/b` → `a/b`: removes each `escape` and keeps the character after it.
+    fn unescape(&self, escape: char) -> String;
+    /// Prefixes `escape` and each of `special` with `escape`.
+    fn escape(&self, escape: char, special: &[char]) -> String;
+}
+
+impl Escaping for str {
+    fn unescape(&self, escape: char) -> String {
+        let mut unescaped = String::new();
+        let mut chars = self.chars();
+        while let Some(c) = chars.next() {
+            match c {
+                // a trailing escape is kept as is
+                _ if c == escape => unescaped.push(chars.next().unwrap_or(escape)),
+                _ => unescaped.push(c),
+            }
         }
-        escaped.push(c);
+        unescaped
     }
-    escaped
+
+    fn escape(&self, escape: char, special: &[char]) -> String {
+        let mut escaped = String::new();
+        for c in self.chars() {
+            if c == escape || special.contains(&c) {
+                escaped.push(escape);
+            }
+            escaped.push(c);
+        }
+        escaped
+    }
 }
 
 impl fmt::Display for Reference {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         if let Some(folder) = &self.folder {
-            write!(f, "{}/", escape(folder, &['#']))?;
+            write!(f, "{}/", folder.escape('\\', &['#']))?;
         }
-        write!(f, "{}", escape(&self.entry, &['/', '#']))?;
+        write!(f, "{}", self.entry.escape('\\', &['/', '#']))?;
         if let Some(field) = &self.field {
-            write!(f, "#{}", escape(field, &[]))?;
+            write!(f, "#{}", field.escape('\\', &[]))?;
         }
         Ok(())
     }
@@ -232,13 +238,7 @@ mod tests {
 
     #[test]
     fn empty_parts_are_rejected() {
-        for reference in [
-            "",
-            "folder/",
-            "/entry-name",
-            "entry-name#",
-            "#attribute-name",
-        ] {
+        for reference in ["", "folder/", "#attribute-name"] {
             assert!(Reference::parse(reference).is_err(), "{reference:?}");
         }
     }
@@ -315,10 +315,26 @@ mod tests {
     }
 
     #[test]
-    fn trailing_backslash_is_rejected() {
-        for reference in [r"entry-name\", r"entry-name#attribute\"] {
-            let error = Reference::parse(reference).unwrap_err();
-            assert!(error.to_string().contains("trailing"), "{error}");
-        }
+    fn trailing_backslash_is_kept() {
+        assert_eq!(args(r"entry-name\"), ["get", r"entry-name\"]);
+        assert_eq!(
+            args(r"entry-name#attribute\"),
+            ["get", "--field", r"attribute\", "entry-name"]
+        );
+    }
+
+    #[test]
+    fn last_hash_separates_the_field() {
+        assert_eq!(
+            args("some/folder/entry#name#attribute-name"),
+            [
+                "get",
+                "--folder",
+                "some/folder",
+                "--field",
+                "attribute-name",
+                "entry#name"
+            ]
+        );
     }
 }

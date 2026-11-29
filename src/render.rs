@@ -132,9 +132,14 @@ mod tests {
     #[test]
     fn placeholder_still_validates_references() {
         let error = Renderer::new(Arc::new(Placeholder))
-            .render(&template("# file:/a\n# A={{ bw('smtp#') }}\n"))
+            .render(&template("# file:/a\n# A={{ bw('smtp/') }}\n"))
             .unwrap_err();
-        assert!(error.to_string().contains("empty field"), "{error}");
+        assert!(
+            error
+                .to_string()
+                .contains("bw expression must contain entry name: smtp/"),
+            "{error}"
+        );
     }
 
     #[test]

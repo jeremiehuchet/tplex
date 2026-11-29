@@ -177,6 +177,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "escaped-delimiter"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d818ab30e2fd20a2fd9212c0037e6c9181b0a2034aba6b09259b2bfe2344afb3"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -419,6 +428,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "escaped-delimiter",
  "ignore",
  "minijinja",
  "nix",
