@@ -8,8 +8,11 @@
 //! - `services/a\/b#c/d` → `rbw get --folder services --field c/d a/b`
 //!   (`\` escapes a `/`, `#` or `\` in a name; inside a jinja string literal, write `\\/`)
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
+use nix::unistd::{Uid, User};
+use std::env;
 use std::fmt;
+use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,18 +134,49 @@ pub trait SecretSource: Send + Sync {
 }
 
 /// Reads secrets with the `rbw` command.
+///
+/// Under sudo, rbw runs as `SUDO_USER`, so that the vault and agent of that user are used.
 pub struct Rbw;
+
+/// The `rbw` command, run as the user who called sudo if any.
+fn rbw() -> Result<Command> {
+    let mut command = Command::new("rbw");
+    let sudo_user = env::var("SUDO_USER").ok();
+    if let Some(user) = rbw_user(Uid::effective(), sudo_user.as_deref())? {
+        command
+            .uid(user.uid.as_raw())
+            .gid(user.gid.as_raw())
+            .env("HOME", &user.dir)
+            .env("USER", &user.name)
+            .env("LOGNAME", &user.name);
+        // sudo drops it, rbw needs it to find the socket of the agent of the user
+        if env::var_os("XDG_RUNTIME_DIR").is_none() {
+            command.env("XDG_RUNTIME_DIR", format!("/run/user/{}", user.uid));
+        }
+    }
+    Ok(command)
+}
+
+/// The user rbw must run as: the one who called sudo, when running as root through sudo.
+fn rbw_user(euid: Uid, sudo_user: Option<&str>) -> Result<Option<User>> {
+    match sudo_user {
+        Some(name) if euid.is_root() && name != "root" => User::from_name(name)?
+            .map(Some)
+            .ok_or_else(|| anyhow!("unknown user '{name}' (SUDO_USER)")),
+        _ => Ok(None),
+    }
+}
 
 impl Rbw {
     /// Asks for the master password if the vault is locked.
     pub fn unlock() -> Result<()> {
-        let unlocked = Command::new("rbw")
+        let unlocked = rbw()?
             .arg("unlocked")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
             .context("cannot run rbw, is it installed?")?;
-        if !unlocked.success() && !Command::new("rbw").arg("unlock").status()?.success() {
+        if !unlocked.success() && !rbw()?.arg("unlock").status()?.success() {
             bail!("cannot unlock the rbw vault");
         }
         Ok(())
@@ -151,7 +185,7 @@ impl Rbw {
 
 impl SecretSource for Rbw {
     fn get(&self, reference: &Reference) -> Result<String> {
-        let output = Command::new("rbw")
+        let output = rbw()?
             .args(reference.rbw_args())
             .stderr(Stdio::inherit())
             .output()
@@ -328,6 +362,23 @@ mod tests {
         assert_eq!(
             error.to_string(),
             "invalid bw expression: some/folder/entry#name#attribute-name"
+        );
+    }
+
+    #[test]
+    fn rbw_runs_as_the_sudo_user() {
+        let root = Uid::from_raw(0);
+        let me = User::from_uid(Uid::current()).unwrap().unwrap();
+        let user = |euid, sudo_user| rbw_user(euid, sudo_user).unwrap().map(|u| u.name);
+
+        assert_eq!(user(Uid::from_raw(1000), Some("x")), None);
+        assert_eq!(user(root, None), None);
+        assert_eq!(user(root, Some("root")), None);
+        assert_eq!(user(root, Some(&me.name)), Some(me.name.clone()));
+        let error = rbw_user(root, Some("no-such-user-tplex")).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "unknown user 'no-such-user-tplex' (SUDO_USER)"
         );
     }
 }
